@@ -3,18 +3,12 @@
 
 config_version: "0.23"
 
-app_options:
-  cmd.exe:
-    ascii_mode: true
-  conhost.exe:
-    ascii_mode: true
+# English input uses the Windows English keyboard.
+app_options: {}
 
 show_notifications: true
 # how long a period notifications shows
 show_notifications_time: 1200
-# use global ascii status
-global_ascii: false
-
 style:
   antialias_mode: default
   ascii_tip_follow_cursor: false
