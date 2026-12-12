@@ -159,13 +159,52 @@ class CGetTextExtentEditSession : public CEditSession {
 };
 
 namespace {
+// Some borderless games report the IME anchor in render pixels. The
+// resolution belongs to the game, not the monitor's DPI. Only rescale a
+// calibrated client size, and keep the window's screen origin unscaled.
+struct UnityCoordinates {
+  int width = 0, height = 0, renderWidth = 0, renderHeight = 0;
+};
+
+UnityCoordinates ReadUnityCoordinates() {
+  WCHAR path[MAX_PATH]{}, value[64]{};
+  const DWORD length = GetModuleFileNameW(nullptr, path, _countof(path));
+  if (!length || length >= _countof(path))
+    return {};
+  const WCHAR* name = wcsrchr(path, L'\\');
+  DWORD bytes = sizeof(value);
+  if (!name || RegGetValueW(HKEY_CURRENT_USER,
+                            L"Software\\Rime\\Weasel\\UnityCoordinates",
+                            name + 1, RRF_RT_REG_SZ, nullptr, value,
+                            &bytes) != ERROR_SUCCESS)
+    return {};
+  UnityCoordinates c;
+  if (swscanf_s(value, L"%5dx%5d=%5dx%5d", &c.width, &c.height,
+                &c.renderWidth, &c.renderHeight) != 4 ||
+      c.width <= 0 || c.height <= 0 || c.renderWidth <= 0 ||
+      c.renderHeight <= 0)
+    return {};
+  return c;
+}
+
+void MapUnityCoordinates(HWND window, RECT& rect) {
+  static const UnityCoordinates c = ReadUnityCoordinates();
+  RECT client{};
+  POINT origin{};
+  if (!c.width || !GetClientRect(window, &client) ||
+      client.right != c.width || client.bottom != c.height ||
+      !ClientToScreen(window, &origin))
+    return;
+  const LONG x = rect.left - origin.x, y = rect.top - origin.y;
+  if (x < 0 || y < 0 || x >= c.renderWidth || y >= c.renderHeight)
+    return;
+  OffsetRect(&rect, MulDiv(x, c.width, c.renderWidth) - x,
+             MulDiv(y, c.height, c.renderHeight) - y);
+}
+
 // Unity supplies IME positions relative to its client area, even when the
 // document exposed to TSF has no usable text extent.
 bool UnityInputRect(HWND window, RECT& rect) {
-  WCHAR cls[64]{};
-  if (!window || !GetClassNameW(window, cls, _countof(cls)) ||
-      wcscmp(cls, L"UnityWndClass") != 0)
-    return false;
   HIMC imc = ImmGetContext(window);
   if (!imc)
     return false;
@@ -231,13 +270,19 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   if (valid && _enhancedPosition && window && GetWindowRect(window, &bounds))
     valid = PtInRect(&bounds, {rc.left, rc.top}) != FALSE;
 
-  RECT unity{};
-  if (UnityInputRect(window, unity)) {
-    rc = unity;
-    valid = true;
-  } else if (!valid) {
-    valid = SystemCaretRect(window, rc);
+  WCHAR cls[64]{};
+  if (window && GetClassNameW(window, cls, _countof(cls)) &&
+      wcscmp(cls, L"UnityWndClass") == 0) {
+    RECT unity{};
+    if (UnityInputRect(window, unity)) {
+      rc = unity;
+      valid = true;
+    }
+    if (valid)
+      MapUnityCoordinates(window, rc);
   }
+  if (!valid)
+    valid = SystemCaretRect(window, rc);
   if (!valid) {
     // Keep the last known anchor while the host is relaying out text.
     _pTextService->_FlushPendingUI();
