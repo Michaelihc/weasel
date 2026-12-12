@@ -39,20 +39,22 @@ bool PipeChannelBase::_Ensure() {
 }
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
-  HANDLE pipe = INVALID_HANDLE_VALUE;
-  while (_Invalid(pipe = _TryConnect()))
-    ::WaitNamedPipe(name, 500);
+  HANDLE pipe = _TryConnect();
+  if (_Invalid(pipe)) {
+    // TSF runs on the application UI thread. Bound the busy-server wait.
+    if (!::WaitNamedPipe(name, 100))
+      _ThrowLastError;
+    pipe = _TryConnect();
+    if (_Invalid(pipe))
+      throw DWORD(ERROR_PIPE_BUSY);
+  }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
-    _ThrowLastError;
+    DWORD error = GetLastError();
+    CloseHandle(pipe);
+    throw error;
   }
   return pipe;
-}
-
-void PipeChannelBase::_Reconnect() {
-  HANDLE* phandle = _GetPipeHandle();
-  _FinalizePipe(*phandle);
-  _Ensure();
 }
 
 HANDLE PipeChannelBase::_TryConnect() {
@@ -106,8 +108,14 @@ HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {
       CreateNamedPipe(pn.c_str(), PIPE_ACCESS_DUPLEX,
                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                       PIPE_UNLIMITED_INSTANCES, buff_size, buff_size, 0, sa);
-  if (pipe == INVALID_HANDLE_VALUE || !::ConnectNamedPipe(pipe, NULL)) {
+  if (_Invalid(pipe))
     _ThrowLastError;
+  if (!::ConnectNamedPipe(pipe, NULL)) {
+    DWORD error = GetLastError();
+    if (error != ERROR_PIPE_CONNECTED) {
+      CloseHandle(pipe);
+      throw error;
+    }
   }
   return pipe;
 }

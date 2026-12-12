@@ -29,8 +29,6 @@ class PipeChannelBase {
   bool _Ensure();
   /* Connect pipe as client */
   HANDLE _Connect(const wchar_t* name);
-  /* To reconnect message pipe */
-  void _Reconnect();
   /* Try to connect for one time */
   HANDLE _TryConnect();
   size_t _WritePipe(HANDLE p, size_t s, char* b);
@@ -118,10 +116,29 @@ class PipeChannel : public PipeChannelBase {
   }
 
   _TyRes Transact(Msg& msg) {
-    _Ensure();
-    HANDLE* phandle = _GetPipeHandle();
-    _Send(*phandle, msg);
-    return _ReceiveResponse();
+    try {
+      if (!_Ensure())
+        throw DWORD(ERROR_PIPE_NOT_CONNECTED);
+      try {
+        _Send(*_GetPipeHandle(), msg);
+      } catch (DWORD error) {
+        // Only retry a failed client write. A lost reply may already have
+        // committed a key, and a server must never connect to itself.
+        if (error != ERROR_BROKEN_PIPE && error != ERROR_NO_DATA &&
+            error != ERROR_PIPE_NOT_CONNECTED)
+          throw;
+        Disconnect();
+        if (!_Ensure())
+          throw;
+        _Send(*_GetPipeHandle(), msg);
+      }
+      return _ReceiveResponse();
+    } catch (DWORD) {
+      Disconnect();
+      ClearBufferStream();
+      memset(_GetContext()->buffer.get(), 0, buff_size);
+      throw;
+    }
   }
 
   void ClearBufferStream() {
@@ -165,12 +182,7 @@ class PipeChannel : public PipeChannelBase {
     if (data_sz > buff_size)
       data_sz = buff_size;
 
-    try {
-      _WritePipe(pipe, data_sz, pbuff);
-    } catch (...) {
-      _Reconnect();
-      _WritePipe(_GetPipeHandle(), data_sz, pbuff);
-    }
+    _WritePipe(pipe, data_sz, pbuff);
     ClearBufferStream();
   }
 

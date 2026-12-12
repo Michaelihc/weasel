@@ -3,6 +3,7 @@
 
 #include "stdafx.h"
 #include <WeaselIPC.h>
+#include "Reconnect.h"
 #include <RimeWithWeasel.h>
 
 #include <boost/interprocess/streams/bufferstream.hpp>
@@ -20,6 +21,8 @@ int server_main();
 // usage: TestWeaselIPC.exe [/start | /stop | /console]
 
 int _tmain(int argc, _TCHAR* argv[]) {
+  if (argc == 2 && !wcscmp(L"/reconnect", argv[1]))
+    return TestPipeReconnect();
   if (argc == 1)  // no args
   {
     return client_main();

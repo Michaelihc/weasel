@@ -231,6 +231,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   /* Weasel Related */
   weasel::Client m_client;
+  unsigned int retry_ = 0;
   DWORD _activateFlags;
 
   /* IME status */

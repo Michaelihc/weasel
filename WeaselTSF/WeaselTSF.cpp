@@ -1,23 +1,12 @@
 #include "stdafx.h"
 
 #include <WeaselIPCData.h>
-#include <thread>
-#include <shellapi.h>
 #include <tlhelp32.h>
 #include "WeaselTSF.h"
 #include "CandidateList.h"
 #include "LanguageBar.h"
 #include "Compartment.h"
 #include "ResponseParser.h"
-
-static void error_message(const WCHAR* msg) {
-  static DWORD next_tick = 0;
-  DWORD now = GetTickCount();
-  if (now > next_tick) {
-    next_tick = now + 10000;  // (ms)
-    MessageBox(NULL, msg, get_weasel_ime_name().c_str(), MB_ICONERROR | MB_OK);
-  }
-}
 
 WeaselTSF::WeaselTSF() {
   _cRef = 1;
@@ -232,14 +221,16 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
-static unsigned int retry = 0;
-
 bool WeaselTSF::_EnsureServerConnected() {
   if (!m_client.Echo()) {
     _Reconnect();
-    retry++;
-    if (retry >= 6) {
-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+    if (m_client.Echo()) {
+      retry_ = 0;
+      return true;
+    }
+    if (++retry_ >= 6) {
+      HANDLE hMutex = CreateMutex(NULL, FALSE, L"WeaselDeployerExclusiveMutex");
+      const bool canLaunch = hMutex && GetLastError() != ERROR_ALREADY_EXISTS;
       const auto count_server_process = []() -> int {
         int count = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -256,25 +247,26 @@ bool WeaselTSF::_EnsureServerConnected() {
         CloseHandle(snap);
         return count;
       };
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
-          !count_server_process()) {
-        std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\WeaselServer.exe").c_str(),
-                        NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
+      if (canLaunch && !count_server_process()) {
+        // Leave reconnection to the next key on the owning TSF thread.
+        const auto dir = _GetRootDir();
+        STARTUPINFOW startup{sizeof(startup)};
+        PROCESS_INFORMATION process{};
+        if (!dir.empty() &&
+            CreateProcessW((dir + L"\\WeaselServer.exe").c_str(), nullptr,
+                           nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           dir.c_str(), &startup, &process)) {
+          CloseHandle(process.hThread);
+          CloseHandle(process.hProcess);
+        }
       }
       if (hMutex) {
         CloseHandle(hMutex);
       }
-      retry = 0;
+      retry_ = 0;
     }
-    return (m_client.Echo() != 0);
-  } else {
-    return true;
+    return false;
   }
+  retry_ = 0;
+  return true;
 }
