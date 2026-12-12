@@ -177,7 +177,10 @@ if %build_weasel% == 1 (
     set build_opencc=1
   )
 )
-if %build_data% == 1 call :build_data
+if %build_data% == 1 (
+  call :build_data
+  if errorlevel 1 exit /b 1
+)
 if %build_opencc% == 1 call :build_opencc_data
 
 if %build_weasel% == 0 goto end
@@ -293,6 +296,8 @@ rem ---------------------------------------------------------------------------
   set rime_dir=output/data
   set WSLENV=plum_dir:rime_dir
   bash plum/rime-install %WEASEL_BUNDLED_RECIPES%
+  if errorlevel 1 goto error
+  powershell.exe -NoProfile -NonInteractive -File "%WEASEL_ROOT%\prepare-chinese-data.ps1"
   if errorlevel 1 goto error
   exit /b
 

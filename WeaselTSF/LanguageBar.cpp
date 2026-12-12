@@ -54,15 +54,13 @@ CLangBarItemButton::CLangBarItemButton(com_ptr<WeaselTSF> pTextService,
                                        weasel::UIStyle& style)
     : _status(0),
       _style(style),
-      _current_schema_zhung_icon(),
-      _current_schema_ascii_icon() {
+      _current_schema_zhung_icon() {
   DllAddRef();
 
   _pLangBarItemSink = NULL;
   _cRef = 1;
   _pTextService = pTextService;
   _guid = guid;
-  ascii_mode = false;
 }
 
 CLangBarItemButton::~CLangBarItemButton() {
@@ -105,7 +103,8 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
   pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                    TF_LBI_STYLE_SHOWNINTRAY;
   pInfo->ulSort = 1;
-  lstrcpyW(pInfo->szDescription, L"WeaselTSF Button");
+  lstrcpynW(pInfo->szDescription, get_weasel_ime_name().c_str(),
+            _countof(pInfo->szDescription));
   return S_OK;
 }
 
@@ -137,11 +136,11 @@ static LANGID GetActiveProfileLangId() {
 STDMETHODIMP CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
   LANGID langid = get_language_id();
   if (langid == TEXTSERVICE_LANGID_HANS) {
-    *pbstrToolTip = SysAllocString(L"右键打开菜单");
+    *pbstrToolTip = SysAllocString(L"中文输入 · Win+空格切换键盘 · 右键打开菜单");
   } else if (langid == TEXTSERVICE_LANGID_HANT) {
-    *pbstrToolTip = SysAllocString(L"右鍵打開菜單");
+    *pbstrToolTip = SysAllocString(L"中文輸入 · Win+空白鍵切換鍵盤 · 右鍵開啟選單");
   } else {
-    *pbstrToolTip = SysAllocString(L"Right-click for more options");
+    *pbstrToolTip = SysAllocString(L"Chinese input · Win+Space to switch keyboards · Right-click for options");
   }
 
   return (*pbstrToolTip == NULL) ? E_OUTOFMEMORY : S_OK;
@@ -190,32 +189,19 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
-  if (ascii_mode) {
-    if (_style.current_ascii_icon.empty())
-      *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
-  } else {
-    if (_style.current_zhung_icon.empty())
-      *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
-  }
+  if (_style.current_zhung_icon.empty())
+    *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
+                                GetSystemMetrics(SM_CXSMICON),
+                                GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+  else
+    *phIcon = (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(),
+                                IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
   return (*phIcon == NULL) ? E_FAIL : S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
-  *pbstrText = SysAllocString(L"WeaselTSF Button");
+  *pbstrText = SysAllocString(get_weasel_ime_name().c_str());
   return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
 }
 
@@ -243,19 +229,12 @@ STDMETHODIMP CLangBarItemButton::UnadviseSink(DWORD dwCookie) {
   return S_OK;
 }
 
-void CLangBarItemButton::UpdateWeaselStatus(weasel::Status stat) {
-  if (ascii_mode) {
-    ascii_mode = false;
-  }
-  if (_current_schema_zhung_icon != _style.current_zhung_icon) {
-    _current_schema_zhung_icon = _style.current_zhung_icon;
-  }
-  if (_current_schema_ascii_icon != _style.current_ascii_icon) {
-    _current_schema_ascii_icon = _style.current_ascii_icon;
-  }
-  if (_pLangBarItemSink) {
-    _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
-  }
+void CLangBarItemButton::UpdateSchemaIcon() {
+  if (_current_schema_zhung_icon == _style.current_zhung_icon)
+    return;
+  _current_schema_zhung_icon = _style.current_zhung_icon;
+  if (_pLangBarItemSink)
+    _pLangBarItemSink->OnUpdate(TF_LBI_ICON);
 }
 
 void CLangBarItemButton::SetLangbarStatus(DWORD dwStatus, BOOL fSet) {
@@ -396,23 +375,22 @@ void WeaselTSF::_UninitLanguageBar() {
   _pLangBarButton = NULL;
 }
 
-void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
+void WeaselTSF::_UpdateLanguageBar(const weasel::Status& stat) {
   if (!_pLangBarButton)
     return;
-  stat.ascii_mode = false;
-  DWORD flags;
-  _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
-  if (stat.ascii_mode)
-    flags &= (~TF_CONVERSIONMODE_NATIVE);
-  else
-    flags |= TF_CONVERSIONMODE_NATIVE;
+  _pLangBarButton->UpdateSchemaIcon();
+  DWORD flags = 0;
+  const auto guid = GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION;
+  if (FAILED(_GetCompartmentDWORD(flags, guid)))
+    return;
+  DWORD desired = flags | TF_CONVERSIONMODE_NATIVE;
   if (stat.full_shape)
-    flags |= TF_CONVERSIONMODE_FULLSHAPE;
+    desired |= TF_CONVERSIONMODE_FULLSHAPE;
   else
-    flags &= (~TF_CONVERSIONMODE_FULLSHAPE);
-  _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
-
-  _pLangBarButton->UpdateWeaselStatus(stat);
+    desired &= ~TF_CONVERSIONMODE_FULLSHAPE;
+  // Setting the compartment can synchronously notify our own sink.
+  if (desired != flags)
+    _SetCompartmentDWORD(desired, guid);
 }
 
 void WeaselTSF::_ShowLanguageBar(BOOL show) {

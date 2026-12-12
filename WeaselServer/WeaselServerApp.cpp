@@ -65,6 +65,20 @@ int WeaselServerApp::Run() {
   return ret;
 }
 
+namespace {
+bool EditCustomPhrases() {
+  // Seed only on first use. Never truncate an existing personal dictionary.
+  const auto file = WeaselUserDataPath() / L"custom_phrase.txt";
+  const auto sample = WeaselSharedDataPath() / L"custom_phrase.example.txt";
+  if (!CopyFileW(sample.c_str(), file.c_str(), TRUE) &&
+      GetLastError() != ERROR_FILE_EXISTS) {
+    LOG(ERROR) << "Cannot create custom_phrase.txt: " << GetLastError();
+    return WeaselServerApp::explore(WeaselUserDataPath());
+  }
+  return WeaselServerApp::open(file);
+}
+}  // namespace
+
 void WeaselServerApp::SetupMenuHandlers() {
   std::filesystem::path dir = install_dir();
   m_server.AddMenuHandler(ID_WEASELTRAY_QUIT,
@@ -75,6 +89,7 @@ void WeaselServerApp::SetupMenuHandlers() {
   m_server.AddMenuHandler(
       ID_WEASELTRAY_SETTINGS,
       std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring()));
+  m_server.AddMenuHandler(ID_WEASELTRAY_PHRASES, EditCustomPhrases);
   m_server.AddMenuHandler(
       ID_WEASELTRAY_DICT_MANAGEMENT,
       std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/dict")));

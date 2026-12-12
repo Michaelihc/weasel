@@ -8,8 +8,11 @@ static weasel::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
 
-static bool IsVerticalNavigationKey(WPARAM wParam) {
-  return wParam == VK_UP || wParam == VK_DOWN;
+// Shift is a Windows modifier, even during composition. Do not request an
+// edit session for it or replay the preceding key's response.
+static bool PassThroughKey(WPARAM key, bool composing) {
+  return key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT ||
+         (!composing && (key == VK_UP || key == VK_DOWN));
 }
 
 void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
@@ -37,12 +40,6 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
         ke.keycode = ibus::Down;
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
-    }
-    if (ke.keycode == ibus::Shift_L || ke.keycode == ibus::Shift_R) {
-      *pfEaten = FALSE;
-      prevfEaten = *pfEaten;
-      prevKeyEvent = ke;
-      return;
     }
     if (!keyCountToSimulate)
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
@@ -101,7 +98,7 @@ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
   // Never let a stale TSF test-key state swallow page navigation.  While a
   // Rime menu is open, status.composing is true and the keys still go to the
   // selector below.
-  if (!_status.composing && IsVerticalNavigationKey(wParam)) {
+  if (PassThroughKey(wParam, _status.composing)) {
     _fTestKeyDownPending = FALSE;
     *pfEaten = FALSE;
     return S_OK;
@@ -122,7 +119,7 @@ STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* pContext,
                                   LPARAM lParam,
                                   BOOL* pfEaten) {
   _fTestKeyUpPending = FALSE;
-  if (!_status.composing && IsVerticalNavigationKey(wParam)) {
+  if (PassThroughKey(wParam, _status.composing)) {
     _fTestKeyDownPending = FALSE;
     *pfEaten = FALSE;
     return S_OK;
@@ -142,7 +139,7 @@ STDMETHODIMP WeaselTSF::OnTestKeyUp(ITfContext* pContext,
                                     LPARAM lParam,
                                     BOOL* pfEaten) {
   _fTestKeyDownPending = FALSE;
-  if (!_status.composing && IsVerticalNavigationKey(wParam)) {
+  if (PassThroughKey(wParam, _status.composing)) {
     _fTestKeyUpPending = FALSE;
     *pfEaten = FALSE;
     return S_OK;
@@ -163,7 +160,7 @@ STDMETHODIMP WeaselTSF::OnKeyUp(ITfContext* pContext,
                                 LPARAM lParam,
                                 BOOL* pfEaten) {
   _fTestKeyDownPending = FALSE;
-  if (!_status.composing && IsVerticalNavigationKey(wParam)) {
+  if (PassThroughKey(wParam, _status.composing)) {
     _fTestKeyUpPending = FALSE;
     *pfEaten = FALSE;
     return S_OK;

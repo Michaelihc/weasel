@@ -45,6 +45,8 @@ variables directly in the console, before invocation of `build.bat`:
 set BOOST_ROOT=X:\path\to\boost_N_NN_N
 ```
 
+Run `build.bat data` to download the bundled schemas and apply the Chinese-only preset settings before packaging. This step uses Windows PowerShell and leaves the user data directory untouched.
+
 ### Build
 
 ```batch

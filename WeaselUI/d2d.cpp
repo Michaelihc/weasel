@@ -61,7 +61,8 @@ HRESULT DeviceResources::EnsureInitialized() {
   if (initialized)
     return S_OK;
   HRESULT hr = S_OK;
-  // Prefer WARP to avoid loading the host process's hardware graphics driver.
+  // TSF also runs inside games. A hardware retry here can synchronously
+  // initialize the game's graphics filters on its input thread.
   static const D3D_FEATURE_LEVEL featureLevels[] = {
       D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
       D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_2,
@@ -71,18 +72,8 @@ HRESULT DeviceResources::EnsureInitialized() {
       featureLevels, _countof(featureLevels), D3D11_SDK_VERSION,
       direct3dDevice.ReleaseAndGetAddressOf(), nullptr, nullptr);
   if (FAILED(hr)) {
-    DEBUG << "D3D11CreateDevice WARP failed: " << HRESULTToString(hr)
-          << ", retrying hardware";
-    hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                           D3D11_CREATE_DEVICE_BGRA_SUPPORT, featureLevels,
-                           _countof(featureLevels), D3D11_SDK_VERSION,
-                           direct3dDevice.ReleaseAndGetAddressOf(), nullptr,
-                           nullptr);
-    if (FAILED(hr)) {
-      DEBUG << "D3D11CreateDevice hardware fallback failed: "
-            << HRESULTToString(hr);
-      return hr;
-    }
+    DEBUG << "D3D11CreateDevice WARP failed: " << HRESULTToString(hr);
+    return hr;
   }
   hr = direct3dDevice.As(&dxgiDevice);
   if (FAILED(hr))
@@ -92,7 +83,7 @@ HRESULT DeviceResources::EnsureInitialized() {
       reinterpret_cast<void**>(dxFactory.ReleaseAndGetAddressOf()));
   if (FAILED(hr))
     return hr;
-  D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_INFORMATION};
+  D2D1_FACTORY_OPTIONS const options = {};
   hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
                          d2Factory.ReleaseAndGetAddressOf());
   if (FAILED(hr))

@@ -10,6 +10,7 @@
 #include <array>
 #include <vector>
 #include <regex>
+#include <string_view>
 #include <rime_api.h>
 
 #define TRANSPARENT_COLOR 0x00000000
@@ -18,12 +19,8 @@ using namespace weasel;
 
 static RimeApi* rime_api;
 
-static bool IsChineseOnlyBlockedOption(const std::string& opt) {
+static bool IsChineseOnlyBlockedOption(std::string_view opt) {
   return opt == "ascii_mode" || opt == "vim_mode";
-}
-
-static bool IsChineseOnlyBlockedOption(const char* opt) {
-  return opt && IsChineseOnlyBlockedOption(std::string(opt));
 }
 
 static void EnsureChineseMode(RimeSessionId session_id) {
@@ -274,10 +271,8 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (m_disabled)
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
-  EnsureChineseMode(session_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
-  EnsureChineseMode(session_id);
   _Respond(ipc_id, eat);
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
@@ -509,8 +504,7 @@ void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
   } else {
     rime_api->set_option(to_session_id(ipc_id), opt.c_str(), val);
   }
-  // refresh UI (and tray icon) so the option change takes effect immediately,
-  // e.g. when toggling ascii_mode from the TSF language bar
+  // Apply the option to the candidate window and tray immediately.
   _UpdateUI(ipc_id ? ipc_id : m_active_session);
 }
 
@@ -685,7 +679,6 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
     return m_ui->IsCountingDown();
   // show as auxiliary string
   std::wstring& tips(ctx.aux.str);
-  bool show_icon = false;
   if (m_message_type == "deploy") {
     if (m_message_value == "start")
       if (GetThreadUILanguage() == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))
@@ -713,18 +706,13 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
     tips = /*L"【" + */ status.schema_name /* + L"】"*/;
   } else if (m_message_type == "option") {
     status.type = SCHEMA;
-    if (m_message_value == "!ascii_mode") {
-      show_icon = true;
-    } else if (m_message_value == "ascii_mode") {
-      show_icon = true;
-    } else
-      tips = u8tow(m_message_label);
+    tips = u8tow(m_message_label);
 
     if (m_message_value == "full_shape" || m_message_value == "!full_shape")
       status.type = FULL_SHAPE;
   }
   auto counter = m_ui->IsCountingDown();
-  if (!show_icon && counter)
+  if (counter)
     return counter;
   auto foption = m_show_notifications.find(m_option_name);
   auto falways = m_show_notifications.find("always");

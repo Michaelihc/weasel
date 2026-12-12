@@ -32,7 +32,7 @@ class CLangBarItemButton : public ITfLangBarItemButton, public ITfSource {
   STDMETHODIMP UnadviseSink(DWORD dwCookie);
   BOOL IsLangBarDisabled() { return (_status & TF_LBI_STATUS_DISABLED); }
 
-  void UpdateWeaselStatus(weasel::Status stat);
+  void UpdateSchemaIcon();
   void SetLangbarStatus(DWORD dwStatus, BOOL fSet);
 
  private:
@@ -41,8 +41,6 @@ class CLangBarItemButton : public ITfLangBarItemButton, public ITfSource {
   com_ptr<ITfLangBarItemSink> _pLangBarItemSink;
   LONG _cRef; /* COM Reference count */
   DWORD _status;
-  bool ascii_mode;
   weasel::UIStyle& _style;
   std::wstring _current_schema_zhung_icon;
-  std::wstring _current_schema_ascii_icon;
 };

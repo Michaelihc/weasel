@@ -181,7 +181,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   BOOL _InitLanguageBar();
   void _UninitLanguageBar();
-  void _UpdateLanguageBar(weasel::Status stat);
+  void _UpdateLanguageBar(const weasel::Status& stat);
   void _ShowLanguageBar(BOOL show);
   void _EnableLanguageBar(BOOL enable);
 

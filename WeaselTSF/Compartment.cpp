@@ -164,7 +164,7 @@ HRESULT WeaselTSF::_SetKeyboardOpen(BOOL fOpen) {
   com_ptr<ITfCompartmentMgr> pCompMgr;
 
   if (_pThreadMgr->QueryInterface(&pCompMgr) == S_OK) {
-    ITfCompartment* pCompartment;
+    com_ptr<ITfCompartment> pCompartment;
     if (pCompMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
                                  &pCompartment) == S_OK) {
       VARIANT var;
@@ -178,38 +178,32 @@ HRESULT WeaselTSF::_SetKeyboardOpen(BOOL fOpen) {
 }
 
 HRESULT WeaselTSF::_GetCompartmentDWORD(DWORD& value, const GUID guid) {
-  HRESULT hr = E_FAIL;
-  com_ptr<ITfCompartmentMgr> pComMgr;
-  if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
-    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
-      VARIANT var;
-      if (pCompartment->GetValue(&var) == S_OK) {
-        if (var.vt == VT_I4)
-          value = var.lVal;
-        else
-          hr = S_FALSE;
-      }
-    }
-    pCompartment->Release();
-  }
+  com_ptr<ITfCompartmentMgr> mgr;
+  com_ptr<ITfCompartment> compartment;
+  HRESULT hr = _pThreadMgr->QueryInterface(&mgr);
+  if (FAILED(hr))
+    return hr;
+  hr = mgr->GetCompartment(guid, &compartment);
+  if (FAILED(hr))
+    return hr;
+  CComVariant var;
+  hr = compartment->GetValue(&var);
+  if (hr == S_OK && var.vt == VT_I4)
+    value = var.lVal;
   return hr;
 }
 
 HRESULT WeaselTSF::_SetCompartmentDWORD(const DWORD& value, const GUID guid) {
-  HRESULT hr = S_OK;
-  com_ptr<ITfCompartmentMgr> pComMgr;
-  if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
-    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
-      VARIANT var;
-      var.vt = VT_I4;
-      var.lVal = value;
-      hr = pCompartment->SetValue(_tfClientId, &var);
-    }
-    pCompartment->Release();
-  }
-  return hr;
+  com_ptr<ITfCompartmentMgr> mgr;
+  com_ptr<ITfCompartment> compartment;
+  HRESULT hr = _pThreadMgr->QueryInterface(&mgr);
+  if (FAILED(hr))
+    return hr;
+  hr = mgr->GetCompartment(guid, &compartment);
+  if (FAILED(hr))
+    return hr;
+  CComVariant var(static_cast<LONG>(value));
+  return compartment->SetValue(_tfClientId, &var);
 }
 
 BOOL WeaselTSF::_InitCompartment() {
@@ -254,13 +248,9 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
     _UpdateLanguageBar(_status);
   } else if (IsEqualGUID(guidCompartment,
                          GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-    BOOL isOpen = _IsKeyboardOpen();
-    if (isOpen) {
-      weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
-                                    &_cand->style());
-      bool ok = m_client.GetResponseData(std::ref(parser));
+    // A Windows mode notification carries no new Rime response.
+    if (_IsKeyboardOpen())
       _UpdateLanguageBar(_status);
-    }
   }
   return S_OK;
 }
