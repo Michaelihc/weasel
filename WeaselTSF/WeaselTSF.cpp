@@ -260,7 +260,7 @@ bool WeaselTSF::_EnsureServerConnected() {
           !count_server_process()) {
         std::wstring dir = _GetRootDir();
         std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
+          ShellExecuteW(NULL, L"open", (dir + L"\\WeaselServer.exe").c_str(),
                         NULL, dir.c_str(), SW_HIDE);
           // wait 500ms, then reconnect
           std::this_thread::sleep_for(std::chrono::milliseconds(500));

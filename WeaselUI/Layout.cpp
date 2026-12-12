@@ -58,4 +58,10 @@ Layout::Layout(const UIStyle& style,
   }
   offsetX += _style.border * 2;
   offsetY += _style.border * 2;
+  if (pD2D && pD2D->panelWidthLimit) {
+    const int available = MAX(1, pD2D->panelWidthLimit - 2 * offsetX);
+    _style.min_width = MIN(_style.min_width, available);
+    if (!_style.max_width || _style.max_width > available)
+      _style.max_width = available;
+  }
 }

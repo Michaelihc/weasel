@@ -124,6 +124,9 @@ struct D2D {
                        const int comment_font_point);
   bool OnResize(UINT width, UINT height);
   void SetBrushColor(uint32_t color);
+  // Pixel budget for the current monitor, set only for oversized panels.
+  int panelWidthLimit = 0;
+  int textWidthLimit = 0;
   void GetTextSize(const wstring& text,
                    size_t nCount,
                    PtTextFormat& pTextFormat,

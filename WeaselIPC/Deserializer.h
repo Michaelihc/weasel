@@ -5,15 +5,21 @@
 namespace weasel {
 
 template <typename T>
-void TryDeserialize(boost::archive::text_wiarchive& ia, T& t) {
+bool TryDeserialize(const std::wstring& value, T& target) {
+  // Decoding runs on the host's input thread. A truncated or older reply
+  // must neither block that thread nor leave a partially updated UI.
   try {
-    ia >> t;
-  } catch (const boost::archive::archive_exception& e) {
-    const std::string msg =
-        std::string("boost::archive::archive_exception: ") + e.what();
-    MessageBoxA(NULL, msg.c_str(), "IPC exception", MB_OK | MB_ICONERROR);
+    std::wistringstream stream(value);
+    boost::archive::text_wiarchive archive(stream);
+    T decoded{};
+    archive >> decoded;
+    target = std::move(decoded);
+    return true;
+  } catch (const std::exception&) {
+    return false;
   }
 }
+
 class Deserializer {
  public:
   typedef std::vector<std::wstring> KeyType;

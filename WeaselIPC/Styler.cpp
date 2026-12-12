@@ -13,11 +13,7 @@ void Styler::Store(weasel::Deserializer::KeyType const& key,
   if (!m_pTarget->p_style)
     return;
 
-  UIStyle& sty = *m_pTarget->p_style;
-  std::wstringstream ss(value);
-  boost::archive::text_wiarchive ia(ss);
-
-  TryDeserialize(ia, sty);
+  TryDeserialize(value, *m_pTarget->p_style);
 }
 
 weasel::Deserializer::Ptr Styler::Create(weasel::ResponseParser* pTarget) {

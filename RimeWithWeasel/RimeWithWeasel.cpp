@@ -408,6 +408,7 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
 void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
                                             LPWSTR buffer) {
   std::string app_name;
+  bool supports_style = false;
   // parse request text
   wbufferstream bs(buffer, WEASEL_IPC_BUFFER_LENGTH);
   std::wstring line;
@@ -418,6 +419,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
     // file ends
     if (line == L".")
       break;
+    if (line == WEASEL_STYLE_CAPABILITY)
+      supports_style = true;
     const std::wstring kClientAppKey = L"session.client_app=";
     if (starts_with(line, kClientAppKey)) {
       std::wstring lwr = line;
@@ -427,6 +430,7 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
   }
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
+  session_status.supports_style = supports_style;
   // set app specific options
   if (!app_name.empty()) {
     rime_api->set_property(session_id, "client_app", app_name.c_str());
@@ -542,7 +546,13 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
   else
     session_status.style.client_caps &= ~INLINE_PREEDIT_CAPABLE;
 
-  if (!_ShowMessage(weasel_context, weasel_status)) {
+  if (session_id && weasel_status.composing && !session_status.supports_style) {
+    // Keep candidates available until the host reloads its input DLL.
+    _GetContext(weasel_context, session_id);
+    m_ui->style() = session_status.style;
+    m_ui->Update(weasel_context, weasel_status);
+    m_ui->Show();
+  } else if (!_ShowMessage(weasel_context, weasel_status)) {
     m_ui->Hide();
     m_ui->Update(weasel_context, weasel_status);
   }
@@ -896,8 +906,9 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
       .append(std::to_wstring((int)session_status.style.inline_preedit))
       .append(L"\n");
 
-  // style
-  if (!session_status.__synced) {
+  // Unversioned DLLs have two incompatible Boost layouts. They can stay
+  // loaded in host processes across an upgrade, so never guess their format.
+  if (session_status.supports_style && !session_status.__synced) {
     std::wstringstream ss;
     boost::archive::text_woarchive oa(ss);
     oa << session_status.style;

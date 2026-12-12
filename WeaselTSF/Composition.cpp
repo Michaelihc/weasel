@@ -3,6 +3,8 @@
 #include "EditSession.h"
 #include "ResponseParser.h"
 #include "CandidateList.h"
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
 
 /* Start Composition */
 class CStartCompositionEditSession : public CEditSession {
@@ -156,56 +158,100 @@ class CGetTextExtentEditSession : public CEditSession {
   bool _enhancedPosition;
 };
 
+namespace {
+// Unity supplies IME positions relative to its client area, even when the
+// document exposed to TSF has no usable text extent.
+bool UnityInputRect(HWND window, RECT& rect) {
+  WCHAR cls[64]{};
+  if (!window || !GetClassNameW(window, cls, _countof(cls)) ||
+      wcscmp(cls, L"UnityWndClass") != 0)
+    return false;
+  HIMC imc = ImmGetContext(window);
+  if (!imc)
+    return false;
+  CANDIDATEFORM candidate{};
+  COMPOSITIONFORM composition{};
+  const bool hasCandidate = ImmGetCandidateWindow(imc, 0, &candidate) &&
+      (candidate.dwStyle & (CFS_CANDIDATEPOS | CFS_EXCLUDE));
+  const bool hasComposition = ImmGetCompositionWindow(imc, &composition) &&
+      (composition.dwStyle & (CFS_POINT | CFS_FORCE_POSITION));
+  ImmReleaseContext(window, imc);
+  if (!hasCandidate && !hasComposition)
+    return false;
+  POINT pos = hasCandidate ? candidate.ptCurrentPos : composition.ptCurrentPos;
+  RECT client{};
+  if ((!pos.x && !pos.y) || !GetClientRect(window, &client) ||
+      !PtInRect(&client, pos) || !ClientToScreen(window, &pos))
+    return false;
+  rect = {pos.x, pos.y, pos.x + 1, pos.y + 1};
+  return true;
+}
+
+bool SystemCaretRect(HWND window, RECT& rect) {
+  GUITHREADINFO info{sizeof(info)};
+  if (!window || !GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr),
+                                    &info) || !info.hwndCaret ||
+      GetAncestor(window, GA_ROOT) != GetAncestor(info.hwndCaret, GA_ROOT))
+    return false;
+  RECT caret = info.rcCaret;
+  if (caret.bottom <= caret.top)
+    return false;
+  POINT origin{};
+  if (!ClientToScreen(info.hwndCaret, &origin))
+    return false;
+  OffsetRect(&caret, origin.x, origin.y);
+  rect = caret;
+  return true;
+}
+}  // namespace
+
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
-  com_ptr<ITfInsertAtSelection> pInsertAtSelection;
-  com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
-  RECT rc;
-  BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+  if (!_pTextService->IsCurrentExtent(_pContext, _pComposition))
+    return S_FALSE;
+  HWND window = nullptr;
+  _pContextView->GetWnd(&window);
+  if (!window)
+    window = GetFocus();
 
-  if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                       (LPVOID*)&pInsertAtSelection)))
-    return E_FAIL;
-  if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
-                                     &nSelection)))
-    return E_FAIL;
-
-  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
-    pRange->Collapse(ec, TF_ANCHOR_START);
-  } else {
-    // composition end
-    // note: selection.range is always an empty range
-    pRange = selection.range;
+  RECT rc{};
+  com_ptr<ITfRange> range;
+  if (_pComposition && SUCCEEDED(_pComposition->GetRange(&range)) && range)
+    range->Collapse(ec, TF_ANCHOR_START);
+  if (!range) {
+    TF_SELECTION selection{};
+    ULONG count = 0;
+    if (SUCCEEDED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
+                                           &selection, &count)) && count)
+      range.Attach(selection.range);
   }
+  BOOL clipped = FALSE;
+  bool valid = range && _pContextView->GetTextExt(ec, range, &rc, &clipped) == S_OK &&
+               !clipped && (rc.left || rc.top || rc.bottom);
+  RECT bounds{};
+  if (valid && _enhancedPosition && window && GetWindowRect(window, &bounds))
+    valid = PtInRect(&bounds, {rc.left, rc.top}) != FALSE;
 
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
-      (rc.left != 0 || rc.top != 0)) {
-    // get the foreground window pos and check if rc from GetTextExt is out of
-    // window
-    if (_enhancedPosition) {
-      HWND hwnd;
-      RECT rcForegroundWindow;
-      hwnd = GetForegroundWindow();
-      ::GetWindowRect(hwnd, &rcForegroundWindow);
-
-      if (rc.left < rcForegroundWindow.left ||
-          rc.left > rcForegroundWindow.right ||
-          rc.top < rcForegroundWindow.top ||
-          rc.top > rcForegroundWindow.bottom) {
-        POINT pt;
-        bool hasCaret = ::GetCaretPos(&pt);
-        int offsetx = rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
-        int offsety = rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
-        rc.left += offsetx;
-        rc.right += offsetx;
-        rc.top += offsety;
-        rc.bottom += offsety;
-      }
-    }
-    _pTextService->_SetCompositionPosition(rc);
+  RECT unity{};
+  if (UnityInputRect(window, unity)) {
+    rc = unity;
+    valid = true;
+  } else if (!valid) {
+    valid = SystemCaretRect(window, rc);
   }
+  if (!valid) {
+    // Keep the last known anchor while the host is relaying out text.
+    _pTextService->_FlushPendingUI();
+    return S_FALSE;
+  }
+  if (window) {
+    using ConvertPoint = BOOL(WINAPI*)(HWND, LPPOINT);
+    static const auto convert = reinterpret_cast<ConvertPoint>(GetProcAddress(
+        GetModuleHandleW(L"user32.dll"), "LogicalToPhysicalPointForPerMonitorDPI"));
+    POINT a{rc.left, rc.top}, b{rc.right, rc.bottom};
+    if (convert && convert(window, &a) && convert(window, &b))
+      rc = {a.x, a.y, b.x, b.y};
+  }
+  _pTextService->_SetCompositionPosition(rc);
   return S_OK;
 }
 
@@ -221,10 +267,10 @@ BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   if (pEditSession == NULL) {
     return FALSE;
   }
-  HRESULT hr;
-  pContext->RequestEditSession(_tfClientId, pEditSession,
-                               TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
-  return SUCCEEDED(hr);
+  HRESULT hr = E_FAIL;
+  const HRESULT request = pContext->RequestEditSession(
+      _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
+  return SUCCEEDED(request) && SUCCEEDED(hr);
 }
 
 void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
@@ -234,12 +280,8 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
     _fCUASWorkaroundTested = TRUE;
     if (rc.top == rc.bottom) {
       _fCUASWorkaroundEnabled = TRUE;
-      return;
     }
   }
-  RECT _rc;
-  _rc.left = _rc.right = rc.left;
-  _rc.top = _rc.bottom = rc.bottom;
   m_client.UpdateInputPosition(rc);
   _cand->UpdateInputPosition(rc);
   _FlushPendingUI();

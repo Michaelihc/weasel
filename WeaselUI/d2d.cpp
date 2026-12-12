@@ -234,6 +234,8 @@ void D2D::InitDirect2D() {
     DEBUG << "CreateDeviceContext failed: " << HRESULTToString(hr);
     return;
   }
+  // Font and layout measurements already include the monitor scale.
+  dc->SetDpi(96.0f, 96.0f);
   dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   dc->SetTextAntialiasMode((D2D1_TEXT_ANTIALIAS_MODE)m_style.antialias_mode);
 
@@ -755,6 +757,10 @@ void D2D::GetTextSize(const wstring& text,
         text.c_str(), (int)nCount, pTextFormat.Get(), (float)m_style.max_width,
         0, pTextLayout.ReleaseAndGetAddressOf()));
 
+  if (textWidthLimit && !vertical_text_layout) {
+    HR(pTextLayout->SetMaxWidth(static_cast<float>(textWidthLimit)));
+    HR(pTextLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_CHARACTER));
+  }
   DWRITE_TEXT_METRICS textMetrics;
   HR(pTextLayout->GetMetrics(&textMetrics));
   sz = D2D1::SizeF(ceil(textMetrics.widthIncludingTrailingWhitespace),
@@ -772,6 +778,8 @@ void D2D::GetTextSize(const wstring& text,
     HR(pTextLayout->SetReadingDirection(
         DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
     HR(pTextLayout->SetFlowDirection(flow));
+  } else if (textWidthLimit) {
+    HR(pTextLayout->SetMaxHeight(textMetrics.height));
   } else {
     auto max_width = m_style.max_width == 0
                          ? textMetrics.widthIncludingTrailingWhitespace

@@ -18,11 +18,22 @@ namespace fs = std::filesystem;
 class WeaselServerApp {
  public:
   static bool execute(const fs::path& cmd, const std::wstring& args) {
-    const int show = cmd.filename().wstring() == L"WeaselDeployer.exe"
-                         ? SW_HIDE
-                         : SW_SHOWNORMAL;
+    if (cmd.filename() == L"WeaselDeployer.exe") {
+      // SW_HIDE can still allocate a Windows Terminal tab for a console
+      // subsystem executable. Its settings dialogs do not need a console.
+      std::wstring line = L"\"" + cmd.wstring() + L"\" " + args;
+      STARTUPINFOW startup{sizeof(STARTUPINFOW)};
+      PROCESS_INFORMATION process{};
+      if (!CreateProcessW(cmd.c_str(), line.data(), nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, cmd.parent_path().c_str(),
+                          &startup, &process))
+        return false;
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+      return true;
+    }
     return (uintptr_t)ShellExecuteW(NULL, NULL, cmd.c_str(), args.c_str(), NULL,
-                                    show) > 32;
+                                    SW_SHOWNORMAL) > 32;
   }
 
   static bool explore(const fs::path& path) {

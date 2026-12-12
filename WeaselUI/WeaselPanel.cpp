@@ -195,44 +195,31 @@ void WeaselPanel::ReleaseAllResources() {
 }
 
 void WeaselPanel::MoveTo(RECT rc) {
-  if (!m_hWnd || !m_layout || !m_pD2D || IsLoaderLockHeld())
+  if (!m_hWnd || !m_pD2D || IsLoaderLockHeld())
+    return;
+  ThreadDpiAwarenessScope dpi_scope;
+  const bool tip = m_layout && m_layout->ShouldDisplayStatusIcon();
+  if (m_style.ascii_tip_follow_cursor && m_ctx.empty() &&
+      !m_status.composing && tip) {
+    POINT p{};
+    if (::GetCursorPos(&p))
+      rc = {p.x - STATUS_ICON_SIZE, p.y - STATUS_ICON_SIZE, p.x, p.y};
+  }
+  if (m_ctx.empty() || abs(rc.left - m_inputPos.left) > 50 ||
+      abs(rc.top - m_inputPos.top) > 50)
+    m_sticky = false;
+  // The caret is in screen pixels. Never replace it with a derived panel
+  // position, even when a refresh re-enters during a monitor change.
+  m_inputPos = rc;
+  if (!m_layout)
     return;
   m_redraw_by_monitor_change = false;
-  bool should_reset_sticky =
-      (m_ctx.empty() || (abs(rc.left - m_inputPos.left) > 50) ||
-       (abs(rc.top - m_inputPos.top) > 50));
-  if (should_reset_sticky && m_sticky) {
-    m_sticky = false;
-    m_inputPos = rc;
-    m_inputPos.bottom += 6;
-    _Reposition(true);
+  const bool reversed = m_istorepos;
+  _Reposition();
+  if (m_redraw_by_monitor_change)
+    Refresh();
+  else if (reversed != m_istorepos || !m_ctx.aux.empty() || tip)
     RedrawWindow();
-    return;
-  }
-  if (m_style.ascii_tip_follow_cursor && m_ctx.empty() &&
-      (!m_status.composing) && m_layout->ShouldDisplayStatusIcon()) {
-    POINT p;
-    ::GetCursorPos(&p);
-    RECT irc{p.x - STATUS_ICON_SIZE, p.y - STATUS_ICON_SIZE, p.x, p.y};
-    m_inputPos = irc;
-    _Reposition(true);
-    RedrawWindow();
-  } else if (!(rc.left == m_inputPos.left && rc.bottom != m_inputPos.bottom &&
-               abs(rc.bottom - m_inputPos.bottom) < 6) ||
-             m_layout->ShouldDisplayStatusIcon()) {
-    m_inputPos = rc;
-    m_inputPos.bottom += 6;
-    bool m_istorepos_buf = m_istorepos;
-    _Reposition(true);
-    if (m_redraw_by_monitor_change) {
-      Refresh();
-      return;
-    }
-    if (m_istorepos != m_istorepos_buf || !m_ctx.aux.empty() ||
-        m_layout->ShouldDisplayStatusIcon()) {
-      RedrawWindow();
-    }
-  }
 }
 
 bool WeaselPanel::_ResizeWindow() {
@@ -266,6 +253,9 @@ bool WeaselPanel::_ResizeWindow() {
       m_refreshPending = !!PostMessage(hwnd, WM_WEASEL_REFRESH, 0, 0);
     return false;
   }
+  if (!GetClientRect(hwnd, &client_rect) ||
+      client_rect.right != size.cx || client_rect.bottom != size.cy)
+    return false;
   if (!m_pD2D->OnResize(size.cx, size.cy))
     return false;
   m_lastWindowWidth = size.cx;
@@ -332,6 +322,9 @@ void WeaselPanel::_UpdateHideCandidates() {
 void WeaselPanel::Refresh() {
   if (!m_hWnd || IsLoaderLockHeld())
     return;
+  // The host can be DPI-unaware while our HWND is per-monitor aware.
+  // Size the HWND and its DirectComposition buffer in the same units.
+  ThreadDpiAwarenessScope dpi_scope;
   if (!m_pD2D)
     m_pD2D = std::make_shared<D2D>(m_style);
   m_pD2D->AttachWindow(m_hWnd);
@@ -349,8 +342,25 @@ void WeaselPanel::Refresh() {
     if (m_pD2D->swapChain)  // only reinit window resources if attached
       m_pD2D->InitDirect2D();
   }
+  m_pD2D->panelWidthLimit = m_pD2D->textWidthLimit = 0;
   _CreateLayout();
   m_layout->DoLayout();
+  if (!m_preview_mode && (m_style.layout_type == UIStyle::LAYOUT_VERTICAL ||
+                          m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL)) {
+    MONITORINFO info{sizeof(MONITORINFO)};
+    if (GetMonitorInfo(MonitorFromPoint({m_inputPos.left, m_inputPos.top},
+                                        MONITOR_DEFAULTTONEAREST), &info)) {
+      const int available = info.rcWork.right - info.rcWork.left;
+      if (m_layout->GetContentSize().cx > available && available > 0) {
+        // Reflow long phrases before allocating a buffer wider than the display.
+        m_pD2D->panelWidthLimit = available;
+        const int padding = 2 * (m_layout->offsetX + DPI_SCALE(abs(m_style.margin_x)));
+        m_pD2D->textWidthLimit = MAX(1, (available - padding) / 2);
+        _CreateLayout();
+        m_layout->DoLayout();
+      }
+    }
+  }
   if (!_ResizeWindow())
     return;
   if (m_preview_mode) {
@@ -812,6 +822,8 @@ void WeaselPanel::_TextOut(CRect& rc,
     pTextLayout->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM);
     pTextLayout->SetFlowDirection(flow);
   } else {
+    if (m_pD2D->textWidthLimit)
+      pTextLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_CHARACTER);
     pTextLayout->SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
     pTextLayout->SetFlowDirection(DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM);
   }
@@ -863,41 +875,37 @@ void WeaselPanel::_HighlightRect(const RECT& rect,
   }
 }
 
-void WeaselPanel::_Reposition(bool adj) {
+void WeaselPanel::_Reposition() {
   if (!m_layout || !m_hWnd || !m_pD2D || IsLoaderLockHeld())
     return;
-  RECT rcWorkArea;
-  memset(&rcWorkArea, 0, sizeof(rcWorkArea));
-  HMONITOR hMonitor = MonitorFromRect(&m_inputPos, MONITOR_DEFAULTTONEAREST);
-  if (hMonitor) {
-    MONITORINFO info;
-    info.cbSize = sizeof(MONITORINFO);
-    if (GetMonitorInfo(hMonitor, &info)) {
-      rcWorkArea = info.rcWork;
-    }
-    if (hMonitor != m_hMonitor) {
-      m_hMonitor = hMonitor;
-      m_redraw_by_monitor_change = true;
-    }
+  MONITORINFO monitor{sizeof(MONITORINFO)};
+  const auto display = MonitorFromPoint({m_inputPos.left, m_inputPos.top},
+                                         MONITOR_DEFAULTTONEAREST);
+  if (!GetMonitorInfo(display, &monitor))
+    return;
+  if (display != m_hMonitor) {
+    m_hMonitor = display;
+    m_redraw_by_monitor_change = true;
+    m_sticky = false;
   }
-  CRect rcWindow;
-  GetWindowRect(m_hWnd, &rcWindow);
-  int width = rcWindow.Width();
-  int height = rcWindow.Height();
-  rcWorkArea.right -= width;
-  rcWorkArea.bottom -= height;
+  const RECT& work = monitor.rcWork;
+  const CSize size = m_layout->GetContentSize();
+  const int width = size.cx, height = size.cy;
   int x = m_inputPos.left;
-  int y = m_inputPos.bottom;
+  const int gap = DPI_SCALE(5);
+  int below = m_inputPos.bottom + gap;
+  int above = m_inputPos.top - height - gap;
   if (DPI_SCALE(m_style.shadow_radius)) {
     x -= (DPI_SCALE(m_style.shadow_offset_x) >= 0 ||
           COLORTRANSPARENT(m_style.shadow_color))
              ? m_layout->offsetX
              : (m_layout->offsetX / 2);
-    if (adj)
-      y -= (DPI_SCALE(m_style.shadow_offset_y) > 0 ||
-            COLORTRANSPARENT(m_style.shadow_color))
-               ? m_layout->offsetY
-               : (m_layout->offsetY / 2);
+    below -= (DPI_SCALE(m_style.shadow_offset_y) > 0 ||
+              COLORTRANSPARENT(m_style.shadow_color))
+                 ? m_layout->offsetY : m_layout->offsetY / 2;
+    above += (DPI_SCALE(m_style.shadow_offset_y) < 0 ||
+              COLORTRANSPARENT(m_style.shadow_color))
+                 ? m_layout->offsetY : m_layout->offsetY / 2;
   }
   if (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT &&
       !m_style.vertical_text_left_to_right) {
@@ -905,30 +913,15 @@ void WeaselPanel::_Reposition(bool adj) {
     if (DPI_SCALE(m_style.shadow_offset_x) < 0)
       x += m_layout->offsetX;
   }
-  if (adj)
-    m_istorepos = false;
-  if (x > rcWorkArea.right)
-    x = rcWorkArea.right;
-  if (x < rcWorkArea.left)
-    x = rcWorkArea.left;
-  if (y > rcWorkArea.bottom || m_sticky) {
-    if (!m_sticky)
-      m_sticky = true;
-    y = m_inputPos.top - height - 6;
-    if (DPI_SCALE(m_style.shadow_radius) &&
-        DPI_SCALE(m_style.shadow_offset_y) > 0)
-      y -= DPI_SCALE(m_style.shadow_offset_y);
-    m_istorepos = (m_style.vertical_auto_reverse &&
-                   m_style.layout_type == UIStyle::LAYOUT_VERTICAL);
-    if (DPI_SCALE(m_style.shadow_radius) > 0)
-      y += (DPI_SCALE(m_style.shadow_offset_y) < 0 ||
-            COLORTRANSPARENT(m_style.shadow_color))
-               ? m_layout->offsetY
-               : (m_layout->offsetY / 2);
-  }
-  if (y < rcWorkArea.top)
-    y = rcWorkArea.top;
-  m_inputPos.bottom = y;
+  const bool fitsAbove = above >= work.top;
+  const bool fitsBelow = below + height <= work.bottom;
+  m_sticky = fitsAbove ? (m_sticky || !fitsBelow)
+                       : (!fitsBelow && m_inputPos.top - work.top >
+                                          work.bottom - m_inputPos.bottom);
+  m_istorepos = m_sticky && m_style.vertical_auto_reverse &&
+                m_style.layout_type == UIStyle::LAYOUT_VERTICAL;
+  x = MAX(work.left, MIN(x, work.right - width));
+  const int y = MAX(work.top, MIN(m_sticky ? above : below, work.bottom - height));
   SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
 }
@@ -1252,7 +1245,9 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
     case WM_DPICHANGED:
       if (IsLoaderLockHeld())
         return 0;
-      if (lParam) {
+      // Candidate panels get a fresh size from DirectWrite. Applying the
+      // suggested scaled size first can overwrite the outer SetWindowPos.
+      if (m_preview_mode && lParam) {
         const auto* rc = reinterpret_cast<const RECT*>(lParam);
         ::SetWindowPos(hwnd, nullptr, rc->left, rc->top, rc->right - rc->left,
                        rc->bottom - rc->top,

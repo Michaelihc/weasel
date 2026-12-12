@@ -121,6 +121,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
   void _SetComposition(com_ptr<ITfComposition> pComposition);
+  bool IsCurrentExtent(ITfContext* context, ITfComposition* composition) const {
+    return _pEditSessionContext.p == context && _pComposition.p == composition;
+  }
   void _SetCompositionPosition(const RECT& rc);
   BOOL _UpdateCompositionWindow(com_ptr<ITfContext> pContext);
   // Publish UI data after the composition position has been updated.
